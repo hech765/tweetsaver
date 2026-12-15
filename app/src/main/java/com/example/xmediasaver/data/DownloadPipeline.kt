@@ -119,12 +119,13 @@ class DownloadPipeline(
                 return@channelFlow
             }
 
-            // 2. Converting phase (FastStart and WhatsApp decoy audio muxing if silent)
+            // 2. Converting phase (H.264 Baseline transcode if needed, silent AAC muxing, and FastStart)
             send(PipelineState.Converting(0.05f, format))
             val conversionResult = mp4Converter.convert(
                 sourceFile = sourceTempFile,
                 tweetId = tweetId,
-                durationMs = durationMs
+                durationMs = durationMs,
+                isGif = (mediaType == MediaType.GIF)
             ) { progress ->
                 send(PipelineState.Converting(progress, format))
             }

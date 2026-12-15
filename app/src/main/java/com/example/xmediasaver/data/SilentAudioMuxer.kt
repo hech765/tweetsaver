@@ -115,11 +115,14 @@ object SilentAudioMuxer {
                 outputFile.delete()
             }
             val newMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                newMuxer.setOrientationHint(videoFormat.getInteger(MediaFormat.KEY_ROTATION))
+            }
             muxer = newMuxer
 
             val sampleRate = 44100
-            val channelCount = 1
-            val aacBitrate = 64000
+            val channelCount = 2
+            val aacBitrate = 96000
 
             val audioFormat = MediaFormat.createAudioFormat(
                 MediaFormat.MIMETYPE_AUDIO_AAC,
@@ -145,7 +148,7 @@ object SilentAudioMuxer {
             val videoBufferInfo = MediaCodec.BufferInfo()
 
             val audioBufferInfo = MediaCodec.BufferInfo()
-            val zeroPcm = ByteArray(2048) // 1024 mono 16-bit zero samples
+            val zeroPcm = ByteArray(4096) // 1024 stereo 16-bit zero samples
 
             val muxerVideoTrack = newMuxer.addTrack(videoFormat)
             var muxerAudioTrack = -1
@@ -220,8 +223,8 @@ object SilentAudioMuxer {
                                 encoder.queueInputBuffer(
                                     inputBufferIndex, 0, bytesToWrite, audioPtsUs, 0
                                 )
-                                val samples = bytesToWrite / 2
-                                val frameDurationUs = (samples * 1_000_000L) / sampleRate
+                                val samplesPerChannel = bytesToWrite / (2 * channelCount)
+                                val frameDurationUs = (samplesPerChannel * 1_000_000L) / sampleRate
                                 audioPtsUs += frameDurationUs
                             }
                         }

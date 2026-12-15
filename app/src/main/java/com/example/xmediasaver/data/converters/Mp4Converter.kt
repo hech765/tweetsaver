@@ -7,6 +7,7 @@ import android.util.Log
 import com.example.xmediasaver.data.MediaStoreSaver
 import com.example.xmediasaver.data.Mp4FastStartRemuxer
 import com.example.xmediasaver.data.SilentAudioMuxer
+import com.example.xmediasaver.data.WhatsAppTranscoder
 import com.example.xmediasaver.domain.ConversionResult
 import com.example.xmediasaver.domain.FailureReason
 import com.example.xmediasaver.domain.MediaConverter
@@ -29,6 +30,7 @@ class Mp4Converter(
         sourceFile: File,
         tweetId: String,
         durationMs: Long,
+        isGif: Boolean,
         onProgress: suspend (Float) -> Unit
     ): ConversionResult = withContext(Dispatchers.Default) {
         if (!sourceFile.exists() || sourceFile.length() == 0L) {
@@ -42,6 +44,7 @@ class Mp4Converter(
         val timestamp = System.currentTimeMillis()
         val uniqueSuffix = abs(sourceFile.name.hashCode()).toString().take(6)
         val cacheDir = context.externalCacheDir ?: context.cacheDir
+        val transcodedFile = File(cacheDir, "temp_transcode_${tweetId}_${uniqueSuffix}_$timestamp.mp4")
         val audioMuxedFile = File(cacheDir, "temp_audio_${tweetId}_${uniqueSuffix}_$timestamp.mp4")
         val fastStartFile = File(cacheDir, "temp_faststart_${tweetId}_${uniqueSuffix}_$timestamp.mp4")
 
@@ -50,40 +53,63 @@ class Mp4Converter(
         val finalSharedFile = File(shareDir, "X_VIDEO_${tweetId}_${uniqueSuffix}_$timestamp.mp4")
 
         try {
-            // 1. WhatsApp Compatibility: Ensure video has an audio track
-            // Twitter GIFs and silent clips lack audio tracks, which causes WhatsApp to reject them
-            // with "file format not supported". We mux in a silent AAC track if none is detected.
-            onProgress(0.25f)
+            // 1. WhatsApp Compatibility: Transcode Twitter GIFs (H.264 Main + B-frames + non-mod-16 dims)
+            // or non-AVC/non-mod-16 streams into clean H.264 Baseline Profile (0 B-frames, yuv420p)
+            val probe = WhatsAppTranscoder.probeVideo(sourceFile)
+            val videoReadyFile = if (WhatsAppTranscoder.needsTranscode(probe, isGif)) {
+                try {
+                    Log.i(TAG, "Transcoding to WhatsApp-safe H.264 Baseline (isGif=$isGif, mime=${probe.videoMime}, ${probe.width}x${probe.height})")
+                    val ok = WhatsAppTranscoder.transcodeToWhatsAppMp4(context, sourceFile, transcodedFile) { p ->
+                        onProgress(0.10f + p * 0.45f)
+                    }
+                    if (ok && transcodedFile.exists() && transcodedFile.length() > 0) {
+                        Log.i(TAG, "Media3 transcode succeeded. Size: ${transcodedFile.length()} bytes")
+                        transcodedFile
+                    } else {
+                        Log.w(TAG, "Media3 transcode returned false or empty file; falling back to sourceFile")
+                        sourceFile
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Media3 transcode failed: ${e.message}; falling back to sourceFile", e)
+                    sourceFile
+                }
+            } else {
+                Log.d(TAG, "Source is already WhatsApp-compatible H.264 (${probe.width}x${probe.height}) with audio; skipping transcode")
+                sourceFile
+            }
+            onProgress(0.55f)
+
+            // 2. Ensure video has a stereo AAC audio track
             val fileWithAudio = try {
-                val hasAudio = SilentAudioMuxer.hasAudioTrack(sourceFile)
+                val hasAudio = SilentAudioMuxer.hasAudioTrack(videoReadyFile)
                 if (!hasAudio) {
-                    Log.i(TAG, "Video has no audio track. Adding silent AAC audio decoy track for WhatsApp compatibility.")
-                    val muxed = SilentAudioMuxer.addSilentAudioTrackIfNeeded(sourceFile, audioMuxedFile)
+                    Log.i(TAG, "Video has no audio track. Adding silent stereo AAC-LC audio track.")
+                    val muxed = SilentAudioMuxer.addSilentAudioTrackIfNeeded(videoReadyFile, audioMuxedFile)
                     if (muxed && audioMuxedFile.exists() && audioMuxedFile.length() > 0) {
                         Log.i(TAG, "Successfully added silent AAC track. Size: ${audioMuxedFile.length()} bytes")
                         audioMuxedFile
                     } else {
-                        Log.w(TAG, "Silent audio muxing returned false or produced empty file; falling back to sourceFile")
-                        sourceFile
+                        Log.w(TAG, "Silent audio muxing returned false or produced empty file; falling back to videoReadyFile")
+                        videoReadyFile
                     }
                 } else {
-                    Log.d(TAG, "Source video already has an audio track; preserving stream")
-                    sourceFile
+                    Log.d(TAG, "Video already has an audio track; preserving stream")
+                    videoReadyFile
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Audio check/mux warning: ${e.message}, using sourceFile", e)
-                sourceFile
+                Log.w(TAG, "Audio check/mux warning: ${e.message}, using videoReadyFile", e)
+                videoReadyFile
             }
+            onProgress(0.72f)
 
-            // 2. Relocate moov atom to front (FastStart for instant playback)
-            onProgress(0.5f)
+            // 3. Relocate moov atom to front (FastStart for instant playback & WhatsApp parsing)
             val remuxed = try {
                 Mp4FastStartRemuxer.process(fileWithAudio, fastStartFile)
             } catch (e: Exception) {
                 Log.w(TAG, "Mp4FastStartRemuxer warning: ${e.message}, using audio-ready stream", e)
                 false
             }
-            onProgress(0.7f)
+            onProgress(0.8f)
 
             val readyFile = if (remuxed && fastStartFile.exists() && fastStartFile.length() > 0) {
                 fastStartFile
@@ -142,6 +168,9 @@ class Mp4Converter(
                 cause = e
             )
         } finally {
+            if (transcodedFile.exists()) {
+                transcodedFile.delete()
+            }
             if (audioMuxedFile.exists()) {
                 audioMuxedFile.delete()
             }

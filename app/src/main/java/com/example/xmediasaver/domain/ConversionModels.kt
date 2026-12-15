@@ -66,6 +66,7 @@ interface MediaConverter {
         sourceFile: File,
         tweetId: String,
         durationMs: Long,
+        isGif: Boolean = false,
         onProgress: suspend (Float) -> Unit
     ): ConversionResult
 }

@@ -173,7 +173,7 @@ fun ShareSheetOverlay(
                         format = format,
                         progressPercent = pct,
                         statusMessage = when (format) {
-                            OutputFormat.MP4 -> "${prefix}Optimizing WhatsApp-ready MP4..."
+                            OutputFormat.MP4 -> "${prefix}Transcoding WhatsApp-ready MP4..."
                             OutputFormat.PHOTO -> "${prefix}Saving original photo..."
                         }
                     )
